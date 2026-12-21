@@ -6,12 +6,17 @@ import org.casbin.jcasbin.persist.file_adapter.FileAdapter
 import java.io.InputStream
 
 object PolicyValidator {
-    private val modelStream = this::class.java.getResourceAsStream("/casbin_model.conf")
-    private val model = modelStream?.let { newModel(String(it.readAllBytes(), Charsets.UTF_8)) }
+    private val modelText: String =
+        requireNotNull(this::class.java.getResourceAsStream("/casbin_model.conf")) {
+            "casbin_model.conf not found in resources"
+        }.use { String(it.readAllBytes(), Charsets.UTF_8) }
 
-    init {
-        requireNotNull(modelStream) { "casbin_model.conf not found in resources" }
-    }
+    /**
+     * jCasbin's Enforcer loads policies into the Model it is given, so a Model must never be
+     * shared between enforcers: concurrent requests would read and rebuild each other's policies.
+     * Parse a fresh Model for every Enforcer.
+     */
+    private val model get() = newModel(modelText)
 
     fun validate(
         policyBuilder: PolicyBuilder,

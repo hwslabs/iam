@@ -8,6 +8,9 @@ import com.hypto.iam.server.utils.policy.PolicyRequest
 import com.hypto.iam.server.utils.policy.PolicyValidator
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Test
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class PolicyValidatorTest : AbstractContainerBaseTest() {
     @Test
@@ -292,5 +295,45 @@ class PolicyValidatorTest : AbstractContainerBaseTest() {
                 PolicyRequest(policyHrn.toString(), resourceHrn, actionHrn4.replace("\\$", "$")),
             ),
         )
+    }
+
+    @Test
+    fun `Test concurrent validations for different principals, outcome- every decision matches its own policy`() {
+        val alicePolicy = ResourceHrn("orgId", null, IamResources.POLICY, "alicePolicy")
+        val bobPolicy = ResourceHrn("orgId", null, IamResources.POLICY, "bobPolicy")
+        val (aliceResource, aliceAction) = DataSetupHelper.createResourceActionHrn("orgId", null, "data1", "read")
+        val (bobResource, bobAction) = DataSetupHelper.createResourceActionHrn("orgId", null, "data2", "read")
+        val alice =
+            PolicyBuilder(alicePolicy)
+                .withStatement(PolicyStatement(aliceResource, aliceAction, PolicyStatement.Effect.allow))
+                .toString()
+        val bob =
+            PolicyBuilder(bobPolicy)
+                .withStatement(PolicyStatement(bobResource, bobAction, PolicyStatement.Effect.allow))
+                .toString()
+        val aliceRead = PolicyRequest(alicePolicy.toString(), aliceResource, aliceAction.replace("\\$", "$"))
+        val bobRead = PolicyRequest(bobPolicy.toString(), bobResource, bobAction.replace("\\$", "$"))
+
+        val pool = Executors.newFixedThreadPool(16)
+        try {
+            val results =
+                (0 until 4000).map { i ->
+                    pool.submit(
+                        Callable {
+                            if (i % 2 == 0) {
+                                // alice may read data1, and must never be allowed bob's data2
+                                PolicyValidator.validate(alice.byteInputStream(), aliceRead) &&
+                                    !PolicyValidator.validate(alice.byteInputStream(), bobRead)
+                            } else {
+                                PolicyValidator.validate(bob.byteInputStream(), bobRead) &&
+                                    !PolicyValidator.validate(bob.byteInputStream(), aliceRead)
+                            }
+                        },
+                    )
+                }
+            Assertions.assertTrue(results.all { it.get(1, TimeUnit.MINUTES) })
+        } finally {
+            pool.shutdownNow()
+        }
     }
 }
